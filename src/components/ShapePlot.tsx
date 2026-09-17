@@ -8,8 +8,9 @@ export function ShapePlot({ curve, sample, onLap, axis, showNormal, showOsculati
  const radius = curvature && curvature > .02 ? 1 / curvature * 116 : 0
  const normal = v ? { x: -v.y, y: v.x } : null
  const scrub = (e: React.PointerEvent<SVGSVGElement>) => { const r = e.currentTarget.getBoundingClientRect(); onLap(Math.max(0, Math.min(1, (e.clientX-r.left)/r.width))) }
+ const beginScrub = (e: React.PointerEvent<SVGSVGElement>) => { e.currentTarget.setPointerCapture(e.pointerId); scrub(e) }
  return <section className="shape-panel" aria-labelledby="shape-heading"><div className="panel-heading"><div><p className="eyebrow">Live model</p><h2 id="shape-heading">{curve.model === 'superellipse' ? 'Superellipse' : 'Rounded rectangle'}</h2></div><span className="lap-chip">lap {(axis === 'parameter' ? sample.u : sample.s).toFixed(3)}</span></div>
-  <svg className="shape-svg" viewBox="0 0 320 320" role="img" aria-labelledby="shape-title shape-desc" onPointerDown={scrub} onPointerMove={e => e.buttons && scrub(e)}>
+  <svg className="shape-svg" viewBox="0 0 320 320" role="img" aria-labelledby="shape-title shape-desc" onPointerDown={beginScrub} onPointerMove={e => (e.buttons || e.pointerType === 'touch') && scrub(e)}>
    <title id="shape-title">Interactive {curve.model} plot</title><desc id="shape-desc">A point on the outline moves with the shared graph cursor. Coordinates are x {sample.point.x.toFixed(3)}, y {sample.point.y.toFixed(3)}.</desc>
    <defs><marker id="arrow" markerWidth="7" markerHeight="7" refX="6" refY="3.5" orient="auto"><path d="M0,0 L7,3.5 L0,7z" fill="currentColor"/></marker></defs>
    {[-1,-.5,0,.5,1].map(x => <g key={x}><line x1={coord(x)} y1="35" x2={coord(x)} y2="285" className="grid"/><line x1="35" y1={coord(x)} x2="285" y2={coord(x)} className="grid"/></g>)}
