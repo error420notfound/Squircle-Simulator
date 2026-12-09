@@ -1,8 +1,8 @@
 export type Status = 'finite' | 'singular' | 'undefined'
 export type Measured = { value: number | null; status: Status }
 export type Point = { x: number; y: number }
-export type Sample = { t: number; u: number; s: number; point: Point; velocity: Point; acceleration: Point; jerk: Point; speed: Measured; accelerationMagnitude: Measured; jerkMagnitude: Measured; curvature: Measured; singular: boolean }
-export type Curve = { model: 'superellipse' | 'rounded'; exponent: number; samples: Sample[]; perimeter: number }
+export type Sample = { t: number; u: number; s: number; point: Point; velocity: Point; acceleration: Point; jerk: Point; speed: Measured; accelerationMagnitude: Measured; jerkMagnitude: Measured; curvature: Measured; snapMagnitude?: Measured; crackleMagnitude?: Measured; popMagnitude?: Measured; singular: boolean }
+export type Curve = { model: 'superellipse' | 'rounded' | 'editable'; exponent: number; samples: Sample[]; perimeter: number }
 
 const finite = (value: number): Measured => Number.isFinite(value) ? { value, status: 'finite' } : { value: null, status: 'undefined' }
 const invalid = (status: Status = 'singular'): Measured => ({ value: null, status })
@@ -18,6 +18,14 @@ export function centralDifference(values: Point[], h: number): Point[] {
   return values.map((_, i) => { const a = values[wrap(i - 1, values.length)], b = values[wrap(i + 1, values.length)]; return { x: (b.x - a.x) / (2 * h), y: (b.y - a.y) / (2 * h) } })
 }
 
+// Taylor coefficients of signed |sin(t)|^p and |cos(t)|^p away from axes.
+function powerDerivatives(t:number, p:number, cosine:boolean):number[] {
+  const z=Array.from({length:7},(_,k)=>Math.sin(t+(cosine?Math.PI/2:0)+k*Math.PI/2)/[1,1,2,6,24,120,720][k]);
+  const sign=Math.sign(z[0]); const a=z.map(v=>v*sign), b=[a[0]**p];
+  for(let n=1;n<=6;n++){let sum=0;for(let k=1;k<=n;k++)sum+=((p+1)*k-n)*a[k]*b[n-k];b[n]=sum/(n*a[0])}
+  return b.map((v,i)=>sign*v*[1,1,2,6,24,120,720][i])
+}
+
 function buildSuperellipse(exponent: number, count: number): Curve {
   const h = 2 * Math.PI / count
   const points = Array.from({ length: count }, (_, i) => superellipsePoint(i * h, exponent))
@@ -29,7 +37,9 @@ function buildSuperellipse(exponent: number, count: number): Curve {
   let walked = 0
   const samples = points.map((point, i) => {
     const t = i * h, axis = Math.abs(Math.sin(t)) < h * 0.6 || Math.abs(Math.cos(t)) < h * 0.6
-    const v = velocities[i], a = accelerations[i], j = jerks[i], vMag = mag(v)
+    const dx = axis ? null : powerDerivatives(t, 2/exponent, true), dy = axis ? null : powerDerivatives(t, 2/exponent, false)
+    const derivative = (order:number):Point => dx && dy ? {x:dx[order],y:dy[order]} : ({x:0,y:0})
+    const v = dx ? derivative(1) : velocities[i], a = dx ? derivative(2) : accelerations[i], j = dx ? derivative(3) : jerks[i], vMag = mag(v)
     // The supplied parameterization is non-regular at axis crossings away from n=2.
     const motionSingular = axis && exponent !== 2
     const diamondCorner = exponent === 1 && axis
@@ -37,7 +47,7 @@ function buildSuperellipse(exponent: number, count: number): Curve {
     const flatLimit = exponent > 2 && axis
     const cross = Math.abs(v.x * a.y - v.y * a.x)
     const curvature = diamondCorner || pointed ? invalid('singular') : flatLimit ? finite(0) : vMag < 1e-8 ? invalid('undefined') : finite(cross / vMag ** 3)
-    const sample: Sample = { t, u: i / count, s: walked / perimeter, point, velocity: v, acceleration: a, jerk: j, speed: finite(vMag), accelerationMagnitude: motionSingular ? invalid('singular') : finite(mag(a)), jerkMagnitude: motionSingular ? invalid('singular') : finite(mag(j)), curvature, singular: motionSingular }
+    const sample: Sample = { t, u: i / count, s: walked / perimeter, point, velocity: v, acceleration: a, jerk: j, speed: finite(vMag), accelerationMagnitude: motionSingular ? invalid('singular') : finite(mag(a)), jerkMagnitude: motionSingular ? invalid('singular') : finite(mag(j)), curvature, snapMagnitude: dx ? finite(mag(derivative(4))) : invalid(), crackleMagnitude: dx ? finite(mag(derivative(5))) : invalid(), popMagnitude: dx ? finite(mag(derivative(6))) : invalid(), singular: motionSingular }
     walked += lengths[i]
     return sample
   })
@@ -76,7 +86,20 @@ function buildRounded(count: number): Curve {
   })
   return { model: 'rounded', exponent: 0, samples, perimeter }
 }
-export function createCurve(model: Curve['model'], exponent: number, count = 2048): Curve { return model === 'rounded' ? buildRounded(count) : buildSuperellipse(exponent, count) }
+export function createCurve(model: Curve['model'], exponent: number, count = 2048, coefficients: number[] = [0,0,0,0,0,0]): Curve {
+  const base = model === 'rounded' ? buildRounded(count) : buildSuperellipse(exponent, count)
+  // Fourier modes permit exact derivatives at all orders, avoiding unstable sixth differences.
+  if (exponent === 2 && model !== 'rounded') {
+    const terms: [number, number][] = [[1,1]]
+    if (model === 'editable') coefficients.forEach((a,k) => { terms.push([4*(k+1)+1,a/2], [1-4*(k+1),a/2]) })
+    const derivative = (t:number, order:number):Point => terms.reduce((p,[freq,amp]) => ({x:p.x+amp*freq**order*Math.cos(freq*t+order*Math.PI/2),y:p.y+amp*freq**order*Math.sin(freq*t+order*Math.PI/2)}),{x:0,y:0})
+    const points=base.samples.map(s=>derivative(s.t,0)), lengths=points.map((p,i)=>mag({x:points[(i+1)%count].x-p.x,y:points[(i+1)%count].y-p.y})), perimeter=lengths.reduce((a,b)=>a+b,0)
+    let walked=0
+    const samples=base.samples.map((s,i)=>{const [v,a,j,snap,crackle,pop]=[1,2,3,4,5,6].map(n=>derivative(s.t,n)); const speed=mag(v); const result:Sample={...s,point:points[i],s:walked/perimeter,velocity:v,acceleration:a,jerk:j,speed:finite(speed),accelerationMagnitude:finite(mag(a)),jerkMagnitude:finite(mag(j)),snapMagnitude:finite(mag(snap)),crackleMagnitude:finite(mag(crackle)),popMagnitude:finite(mag(pop)),curvature:speed<1e-8?invalid('undefined'):finite(Math.abs(v.x*a.y-v.y*a.x)/speed**3),singular:speed<1e-8}; walked+=lengths[i]; return result})
+    return {...base,model,samples,perimeter}
+  }
+  return {...base, model}
+}
 export function robustDomain(values: Measured[]): [number, number] {
   const a = values.flatMap(v => v.value === null ? [] : [v.value]).sort((x, y) => x - y)
   if (!a.length) return [0, 1]; const lo = a[Math.floor(a.length * .05)], hi = a[Math.ceil(a.length * .95) - 1]
